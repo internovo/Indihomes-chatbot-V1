@@ -2054,3 +2054,43 @@ exact malformed body WATI sent live (`"amenities": "@amenities"`) asserts
 garbage string.
 
 
+
+# IndiHomes retired: switch to propOG's copy of the API (2026-12-11)
+
+Branch `feat/indihomes-retirement`. **The runbook below is written, not run.** Nothing on the VM was changed.
+
+IndiHomes' API (`api.indihomes.co.in`) and Cosmos DB are being shut down. propOG serves the same API, same paths and the same JSON, at `/compat/indihomes/api/v1`, and refuses any request without its Bearer token.
+
+Code:
+- `property_api.py` (project reads) and `crm_service.py` (`createLead`) send `Authorization: Bearer $INDIHOMES_API_KEY` when it is set (`property_api.api_headers()`), and exactly the old headers when it isn't. Tests: `tests/test_api_key_header.py`.
+- `scripts/compare_indihomes_vs_propog.py --old ... --new ... --token ...` is read-only. Projects must be identical; `get-new-leads` is checked by shape only. Exit 1 on any project difference. Same file in Phase 2.
+
+What changes for this bot:
+- `createLead` now lands in propOG's Lead Capture (source WhatsApp Bot, merged on phone), not the IndiHomes CRM. `CRM_DRY_RUN` still decides whether anything is sent at all. Leave it at its production value.
+- **A wrong token does not look like an outage**: `property_core` silently falls back to the frozen `properties.json` (74 projects) when the API fails. Step 4 checks for that explicitly.
+
+## Runbook: cutover (on `indihomes-prod-az`)
+
+Each step has its rollback. `OS_EVENTS_URL` stays as it is.
+
+1. **Prerequisite:**
+   - propOG's compat API is live (propOG `.context/indihomes-retired.md`, steps 1–3), and you have its `INDIHOMES_COMPAT_TOKEN`, here `$T`.
+   - This branch is deployed the usual way (`git archive` + `scp`, unit tests on the VM, restart only after 60 s with no nginx traffic). With `INDIHOMES_API_KEY` unset it behaves exactly as before.
+2. **Compare, while IndiHomes still answers.** From `/opt/indihomes-v1`:
+   `.venv/bin/python scripts/compare_indihomes_vs_propog.py --old https://api.indihomes.co.in/api/v1 --new http://172.16.0.4:3001/compat/indihomes/api/v1 --token "$T"`
+   It must end "All project checks identical." and exit 0. If not, stop here.
+3. **Switch.**
+   - Back up `/etc/indihomes/v1.env` with a timestamp.
+   - Set:
+     ```
+     INDIHOMES_API_BASE=http://172.16.0.4:3001/compat/indihomes/api/v1
+     INDIHOMES_API_KEY=<propOG INDIHOMES_COMPAT_TOKEN>
+     ```
+     (Public fallback if the private address is unreachable: `https://api.propog.co/compat/indihomes/api/v1`.)
+   - Once the nginx log shows no request in the last 60 s: `sudo systemctl restart indihomes-v1`.
+   *Rollback:* restore the backup and restart again after a quiet 60 s. This only works while IndiHomes is still up.
+4. **Check it is really live, not the fallback:**
+   `sudo bash -c 'set -a; . /etc/indihomes/v1.env; set +a; cd /opt/indihomes-v1 && .venv/bin/python -c "import property_core as p; p.load(force=True); print(p.data_source())"'`
+   It must print `'source': 'live api'` with about 156 projects. `'properties.json (offline fallback)'` means the base URL or token is wrong: look for `[property_api] HTTP 401` in `journalctl -u indihomes-v1`, then fix or roll back.
+   Also check `/v1/health` is unchanged, and that the next qualified WhatsApp lead appears in propOG's Lead Capture (if `CRM_DRY_RUN=false`).
+5. **After IndiHomes is shut down** there is no rollback to it. propOG is the source.

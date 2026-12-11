@@ -26,6 +26,8 @@ import urllib.request
 import urllib.error
 from typing import Dict
 
+from property_api import api_headers  # Bearer INDIHOMES_API_KEY when set
+
 
 def _base() -> str:
     return os.environ.get("INDIHOMES_API_BASE", "https://api.indihomes.co.in/api/v1").rstrip("/")
@@ -78,7 +80,7 @@ def push_lead(lead: Dict) -> Dict:
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         _base() + "/createLead", data=data,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers=api_headers({"Content-Type": "application/json", "Accept": "application/json"}),
         method="POST",
     )
     try:
