@@ -17,8 +17,11 @@ Design:
   - Everything is defensive: on any failure the callers get [] / None, never an
     exception. property_core layers a properties.json offline fallback on top.
 
-No secrets. Configure the base + timings via env if needed:
+Configure the base + timings via env if needed:
   INDIHOMES_API_BASE   (default https://api.indihomes.co.in/api/v1)
+  INDIHOMES_API_KEY    (optional; sent as "Authorization: Bearer <key>". IndiHomes
+                        is shut down (Dec 2026) and propOG serves the same API at
+                        /compat/indihomes/api/v1, which requires it.)
   INDIHOMES_API_TIMEOUT (seconds, default 15)
   INDIHOMES_CACHE_TTL   (seconds, default 300)
 """
@@ -50,6 +53,16 @@ def _cache_ttl() -> int:
         return 300
 
 
+def api_headers(extra: Optional[Dict] = None) -> Dict:
+    """Headers for every IndiHomes-API call (here and crm_service): the
+    Bearer token when INDIHOMES_API_KEY is set, nothing extra otherwise."""
+    headers = dict(extra or {})
+    key = os.environ.get("INDIHOMES_API_KEY", "").strip()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
 # module-level "last good" cache for the full list
 _cache = {"items": None, "ts": 0.0}
 
@@ -60,7 +73,7 @@ def _get_json(path: str, params: Dict) -> Optional[dict]:
     url = f"{_base()}{path}"
     if qs:
         url += "?" + qs
-    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    req = urllib.request.Request(url, headers=api_headers({"Accept": "application/json"}), method="GET")
     try:
         with urllib.request.urlopen(req, timeout=_timeout()) as resp:
             return json.loads(resp.read().decode("utf-8"))
